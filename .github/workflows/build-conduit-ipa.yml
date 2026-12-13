@@ -1,0 +1,53 @@
+name: Build Conduit iOS IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: cfbe290b1f052cd03f0014e948103eaadbc9028e
+          persist-credentials: false
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: native/tailscale/go.mod
+          cache: false
+      - name: Set up dependencies and generate Dart code
+        run: dart tool/setup_worktree.dart
+      - name: Install CocoaPods and build Tailscale
+        working-directory: ios
+        run: |
+          GO="$(command -v go)" pod install --verbose
+          test -d Frameworks/ConduitTailscale.xcframework/ios-arm64
+      - name: Build unsigned iPhone app
+        run: |
+          export XCODE_XCCONFIG_FILE="$PWD/ios/Flutter/ArmOnly.xcconfig"
+          flutter build ios --release --no-codesign
+      - name: Verify Tailscale and package IPA
+        run: |
+          app=build/ios/iphoneos/Runner.app
+          if [[ ! -d "$app" ]]; then
+            app=build/ios/Release-iphoneos/Runner.app
+          fi
+          xcrun nm "$app/Runner" > "$RUNNER_TEMP/conduit-symbols.txt"
+          grep -E ' [Tt] _conduit_ts_logout$' "$RUNNER_TEMP/conduit-symbols.txt"
+          mkdir -p build/ios/ipa "$RUNNER_TEMP/ipa/Payload"
+          ditto "$app" "$RUNNER_TEMP/ipa/Payload/Runner.app"
+          ipa="$PWD/build/ios/ipa/Conduit-Tailscale-unsigned.ipa"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry -y "$ipa" Payload)
+          unzip -tq "$ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Conduit-Tailscale-unsigned
+          path: build/ios/ipa/Conduit-Tailscale-unsigned.ipa
+          if-no-files-found: error
